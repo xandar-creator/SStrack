@@ -6,10 +6,11 @@ import Stock from './pages/Stock';
 import Sales from './pages/Sales';
 import ExpiryAlerts from './pages/ExpiryAlerts';
 import Staff from './pages/Staff';
+import Forum from './pages/Forum';
 import Login from './pages/Login';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 
-function PrivateRoute({ children }: { children: React.ReactNode }) {
+function PrivateRoute({ children }) {
   const { user, isLoading } = useAuth();
   
   if (isLoading) return <div className="h-screen flex items-center justify-center">Loading session...</div>;
@@ -34,6 +35,7 @@ function AppContent() {
                 <Route path="/sales" element={<Sales />} />
                 <Route path="/alerts" element={<ExpiryAlerts />} />
                 <Route path="/staff" element={<Staff />} />
+                <Route path="/forum" element={<Forum />} />
               </Routes>
             </Layout>
           </PrivateRoute>

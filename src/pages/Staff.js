@@ -6,37 +6,13 @@ import { cn } from '../lib/utils';
 import { apiFetch } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 
-interface ApprovalRequest {
-  id: number;
-  type: 'stock_intake' | 'disposal' | 'product_update' | 'sale';
-  data: any;
-  requester_id: number;
-  requester_name: string;
-  status: 'pending' | 'approved' | 'rejected';
-  reviewer_id?: number;
-  reviewer_name?: string;
-  created_at: string;
-  reviewed_at?: string;
-  notes?: string;
-}
-
-interface AuditLog {
-  id: number;
-  user_id: number;
-  user_name: string;
-  user_role: string;
-  action: string;
-  details: string;
-  created_at: string;
-}
-
 export default function Staff() {
   const { user } = useAuth();
-  const [activeTab, setActiveTab] = React.useState<'approvals' | 'logs'>('approvals');
-  const [approvals, setApprovals] = React.useState<ApprovalRequest[]>([]);
-  const [logs, setLogs] = React.useState<AuditLog[]>([]);
+  const [activeTab, setActiveTab] = React.useState('approvals');
+  const [approvals, setApprovals] = React.useState([]);
+  const [logs, setLogs] = React.useState([]);
   const [isLoading, setIsLoading] = React.useState(true);
-  const [reviewNotes, setReviewNotes] = React.useState<Record<number, string>>({});
+  const [reviewNotes, setReviewNotes] = React.useState({});
 
   const fetchData = React.useCallback(async () => {
     setIsLoading(true);
@@ -60,7 +36,7 @@ export default function Staff() {
     fetchData();
   }, [fetchData]);
 
-  const handleReview = async (id: number, status: 'approved' | 'rejected') => {
+  const handleReview = async (id, status) => {
     try {
       const res = await apiFetch(`/api/staff/approvals/${id}/review`, {
         method: 'POST',
@@ -82,7 +58,7 @@ export default function Staff() {
     }
   };
 
-  const getActionColor = (action: string) => {
+  const getActionColor = (action) => {
     if (action.startsWith('APPROVED')) return 'text-emerald-600 bg-emerald-50 border-emerald-100';
     if (action.startsWith('REJECTED')) return 'text-rose-600 bg-rose-50 border-rose-100';
     if (action.startsWith('REQUEST')) return 'text-amber-600 bg-amber-50 border-amber-100';
@@ -168,12 +144,15 @@ export default function Staff() {
                           <h4 className="font-bold text-slate-900 capitalize">
                             {request.type.replace('_', ' ')}
                           </h4>
-                          <div className="flex items-center gap-2 text-sm text-slate-500">
-                            <User size={14} />
-                            Requested by <span className="font-medium text-slate-700">{request.requester_name}</span>
-                            <span className="text-slate-300">•</span>
-                            <Clock size={14} />
-                            {format(new Date(request.created_at), 'MMM d, h:mm a')}
+                          <div className="flex flex-wrap items-center gap-y-2 gap-x-4 text-sm text-slate-500">
+                            <span className="flex items-center gap-1.5">
+                              <User size={14} />
+                              Requested by <span className="font-medium text-slate-700">{request.requester_name}</span>
+                            </span>
+                            <span className="flex items-center gap-1.5">
+                              <Clock size={14} />
+                              {format(new Date(request.created_at), 'MMM d, h:mm a')}
+                            </span>
                           </div>
                         </div>
                       </div>
@@ -188,37 +167,41 @@ export default function Staff() {
                     </div>
 
                     <div className="bg-slate-50 rounded-xl p-4 mb-4 text-sm text-slate-600 grid grid-cols-2 md:grid-cols-4 gap-4">
-                      {Object.entries(request.data).map(([key, value]) => (
-                        <div key={key}>
-                          <span className="block text-slate-400 capitalize text-[10px] font-bold tracking-wider">{key.replace('_', ' ')}</span>
-                          <span className="font-medium text-slate-800">{String(value)}</span>
-                        </div>
-                      ))}
+                      {Object.entries(request.data)
+                        .filter(([key, value]) => value !== '' && value !== null && value !== undefined && typeof value !== 'boolean')
+                        .map(([key, value]) => (
+                          <div key={key}>
+                            <span className="block text-slate-400 capitalize text-[10px] font-bold tracking-wider">{key.replace(/_/g, ' ')}</span>
+                            <span className="font-semibold text-slate-800">
+                              {key.includes('price') && typeof value !== 'object' ? `₦${Number(value).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : String(value)}
+                            </span>
+                          </div>
+                        ))}
                     </div>
 
                     {request.status === 'pending' ? (
-                      <div className="flex items-end gap-4">
+                      <div className="flex flex-col sm:flex-row sm:items-end gap-4">
                         <div className="flex-1">
-                          <label className="block text-xs font-bold text-slate-400 uppercase mb-1 ml-1">Review Notes (Optional)</label>
+                          <label className="block text-xs font-bold text-slate-400 uppercase mb-1 ml-1 font-sans">Review Notes (Optional)</label>
                           <input 
                             type="text"
                             placeholder="Add reason for approval or rejection..."
-                            className="w-full px-4 py-2 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 text-sm"
+                            className="w-full px-4 py-2 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 text-sm font-medium text-slate-600"
                             value={reviewNotes[request.id] || ''}
                             onChange={(e) => setReviewNotes({ ...reviewNotes, [request.id]: e.target.value })}
                           />
                         </div>
-                        <div className="flex gap-2">
+                        <div className="flex gap-2 w-full sm:w-auto">
                           <button 
                             onClick={() => handleReview(request.id, 'rejected')}
-                            className="px-6 py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-600 font-bold text-sm hover:bg-rose-100 transition-colors flex items-center gap-2"
+                            className="flex-1 sm:flex-initial px-6 py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-600 font-bold text-sm hover:bg-rose-100 transition-colors flex items-center justify-center gap-2"
                           >
                             <XCircle size={18} />
                             Reject
                           </button>
                           <button 
                             onClick={() => handleReview(request.id, 'approved')}
-                            className="px-6 py-2 rounded-xl bg-emerald-600 text-white font-bold text-sm hover:bg-emerald-700 transition-shadow shadow-lg shadow-emerald-600/20 flex items-center gap-2"
+                            className="flex-1 sm:flex-initial px-6 py-2 rounded-xl bg-emerald-600 text-white font-bold text-sm hover:bg-emerald-700 transition-shadow shadow-lg shadow-emerald-600/20 flex items-center justify-center gap-2"
                           >
                             <CheckCircle2 size={18} />
                             Approve
@@ -309,7 +292,7 @@ export default function Staff() {
   );
 }
 
-function Package({ size }: { size: number }) {
+function Package({ size }) {
   return (
     <svg 
       width={size} 

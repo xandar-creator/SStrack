@@ -1,15 +1,18 @@
 import React from 'react';
-import { Search, Printer, CheckCircle, Clock, MoreVertical, Download, ChevronDown, ChevronUp, AlertCircle, Loader2, X, Plus, ShoppingCart, DollarSign, Package, User, Filter, Calendar, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Search, Printer, CheckCircle, Clock, MoreVertical, Download, ChevronDown, ChevronUp, AlertCircle, AlertTriangle, Loader2, X, Plus, ShoppingCart, DollarSign, Package, User, Filter, Calendar, ChevronLeft, ChevronRight, Trash2, Camera, Scan } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { format } from 'date-fns';
 
 import { apiFetch } from '../lib/api';
+import { useAuth } from '../contexts/AuthContext';
+import BarcodeScanner from '../components/BarcodeScanner';
 
 export default function Sales() {
-  const [sales, setSales] = React.useState<any[]>([]);
+  const { user } = useAuth();
+  const [sales, setSales] = React.useState([]);
   const [loading, setLoading] = React.useState(true);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
-  const [expandedSales, setExpandedSales] = React.useState<Set<number>>(new Set());
+  const [expandedSales, setExpandedSales] = React.useState(new Set());
   const [searchQuery, setSearchQuery] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState('all');
   const [dateRange, setDateRange] = React.useState({ from: '', to: '' });
@@ -17,14 +20,22 @@ export default function Sales() {
   const [isFilterBarOpen, setIsFilterBarOpen] = React.useState(false);
   const [isNewSaleModalOpen, setIsNewSaleModalOpen] = React.useState(false);
   const [isSubmitConfirmOpen, setIsSubmitConfirmOpen] = React.useState(false);
-  const [products, setProducts] = React.useState<any[]>([]);
-  const [newSaleItems, setNewSaleItems] = React.useState<any[]>([]);
+  const [products, setProducts] = React.useState([]);
+  const [newSaleItems, setNewSaleItems] = React.useState([]);
   const [customerName, setCustomerName] = React.useState('');
-  const [confirmModal, setConfirmModal] = React.useState<{ isOpen: boolean, saleId: number | null, status: string }>({
+  const [confirmModal, setConfirmModal] = React.useState({
     isOpen: false,
     saleId: null,
     status: ''
   });
+
+  // States for order confirmation/verification via SKU/barcode scanning
+  const [isVerifyModalOpen, setIsVerifyModalOpen] = React.useState(false);
+  const [verifyItems, setVerifyItems] = React.useState([]);
+  const [manualBarcode, setManualBarcode] = React.useState('');
+  const [isVerificationScannerOpen, setIsVerificationScannerOpen] = React.useState(false);
+  const [verificationError, setVerificationError] = React.useState('');
+  const [verificationTargetSaleId, setVerificationTargetSaleId] = React.useState(null);
 
   const [currentPage, setCurrentPage] = React.useState(1);
   const itemsPerPage = 50;
@@ -32,17 +43,36 @@ export default function Sales() {
   const fetchSales = () => {
     setLoading(true);
     apiFetch('/api/sales')
-      .then(res => res.json())
+      .then(res => {
+        if (!res.ok) throw new Error('Failed to fetch sales');
+        return res.json();
+      })
       .then(data => {
-        setSales(data);
+        if (Array.isArray(data)) {
+          setSales(data);
+        } else {
+          console.error('[Sales] Expected array but got:', data);
+        }
+        setLoading(false);
+      })
+      .catch(err => {
+        console.error(err);
         setLoading(false);
       });
   };
 
   const fetchProducts = () => {
     apiFetch('/api/inventory')
-      .then(res => res.json())
-      .then(data => setProducts(data));
+      .then(res => {
+        if (!res.ok) throw new Error('Failed to fetch inventory');
+        return res.json();
+      })
+      .then(data => {
+        if (Array.isArray(data)) {
+          setProducts(data);
+        }
+      })
+      .catch(err => console.error(err));
   };
 
   React.useEffect(() => {
@@ -50,7 +80,7 @@ export default function Sales() {
     fetchProducts();
   }, []);
 
-  const toggleExpand = (id: number) => {
+  const toggleExpand = (id) => {
     const newExpanded = new Set(expandedSales);
     if (newExpanded.has(id)) {
       newExpanded.delete(id);
@@ -60,8 +90,33 @@ export default function Sales() {
     setExpandedSales(newExpanded);
   };
 
-  const handleUpdateStatusClick = (id: number, status: string) => {
-    setConfirmModal({ isOpen: true, saleId: id, status });
+  const handleUpdateStatusClick = (id, status) => {
+    if (status === 'completed') {
+      // Find the sale from current loaded sales list
+      const sale = sales.find(s => s.id === id);
+      if (sale && sale.items && sale.items.length > 0) {
+        // Prepare items for verification using correct sku codes
+        const itemsToVerify = sale.items.map(item => {
+          const product = products.find(p => p.id === item.product_id);
+          return {
+            product_id: item.product_id,
+            product_name: item.product_name || 'Unknown Product',
+            sku: product ? product.sku || '' : '',
+            quantity: item.quantity,
+            confirmed: 0,
+            unit_price: item.unit_price
+          };
+        });
+
+        setVerifyItems(itemsToVerify);
+        setVerificationTargetSaleId(id);
+        setIsVerifyModalOpen(true);
+      } else {
+        setConfirmModal({ isOpen: true, saleId: id, status });
+      }
+    } else {
+      setConfirmModal({ isOpen: true, saleId: id, status });
+    }
   };
 
   const confirmUpdateStatus = async () => {
@@ -77,47 +132,130 @@ export default function Sales() {
     fetchSales();
   };
 
-  const handleNewSaleSubmit = (e: React.FormEvent) => {
+  const handleNewSaleSubmit = (e) => {
     e.preventDefault();
     if (newSaleItems.length === 0) return;
-    setIsSubmitConfirmOpen(true);
+    
+    // Check if everything is populated
+    const itemsToVerify = newSaleItems.map(item => {
+      const product = products.find(p => p.id === item.product_id);
+      return {
+        product_id: item.product_id,
+        product_name: item.product_name || 'Unknown Product',
+        sku: product ? product.sku || '' : '',
+        quantity: item.quantity,
+        confirmed: 0,
+        unit_price: item.unit_price
+      };
+    });
+
+    setVerifyItems(itemsToVerify);
+    setVerificationTargetSaleId(null);
+    setIsVerifyModalOpen(true);
   };
 
-  const confirmNewSaleSubmit = async () => {
-    setIsSubmitting(true);
-    try {
-      const response = await apiFetch('/api/sales', {
-        method: 'POST',
-        body: JSON.stringify({
-          customer_name: customerName,
-          items: newSaleItems.map(item => ({
-            product_id: item.product_id,
-            quantity: item.quantity,
-            unit_price: item.unit_price
-          }))
-        }),
+  const handleVerifyScan = (decodedText) => {
+    const textClean = decodedText.trim();
+    let matched = false;
+    
+    setVerifyItems(prevItems => {
+      const updated = prevItems.map(item => {
+        if (item.sku.toLowerCase() === textClean.toLowerCase() && item.confirmed < item.quantity) {
+          matched = true;
+          return { ...item, confirmed: item.confirmed + 1 };
+        }
+        return item;
       });
 
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || 'Failed to complete sale');
+      if (!matched) {
+        setVerificationError(`No match or already fully confirmed for SKU: "${textClean}"`);
+        setTimeout(() => setVerificationError(''), 4500);
+      } else {
+        setVerificationError('');
       }
 
-      setIsSubmitConfirmOpen(false);
-      setIsNewSaleModalOpen(false);
-      setNewSaleItems([]);
-      setCustomerName('');
-      fetchSales();
-    } catch (error: any) {
-      alert(error.message);
+      return updated;
+    });
+    
+    setIsVerificationScannerOpen(false);
+  };
+
+  const handleManualVerifySubmit = (e) => {
+    e.preventDefault();
+    if (!manualBarcode.trim()) return;
+    handleVerifyScan(manualBarcode.trim());
+    setManualBarcode('');
+  };
+
+  const submitVerifiedSale = async () => {
+    const allVerified = verifyItems.every(item => item.confirmed === item.quantity);
+    if (!allVerified) {
+      alert("Each product's barcode must be scanned/verified to complete the order!");
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      if (verificationTargetSaleId) {
+        // Complete an existing pending order
+        const response = await apiFetch('/api/sales/status', {
+          method: 'POST',
+          body: JSON.stringify({ id: verificationTargetSaleId, status: 'completed' }),
+        });
+        if (response.ok) {
+          setIsVerifyModalOpen(false);
+          setVerificationTargetSaleId(null);
+          fetchSales();
+        } else {
+          const error = await response.json();
+          alert(error.error || 'Failed to update order status');
+        }
+      } else {
+        // Complete recording a brand new order
+        const response = await apiFetch('/api/sales', {
+          method: 'POST',
+          body: JSON.stringify({
+            customer_name: customerName,
+            items: verifyItems.map(item => ({
+              product_id: item.product_id,
+              quantity: item.quantity,
+              unit_price: item.unit_price
+            }))
+          }),
+        });
+
+        if (response.ok) {
+          setIsVerifyModalOpen(false);
+          setIsNewSaleModalOpen(false);
+          setNewSaleItems([]);
+          setCustomerName('');
+          fetchSales();
+        } else {
+          const error = await response.json();
+          alert(error.error || 'Failed to complete sale');
+        }
+      }
+    } catch (error) {
+      console.error('Failed to complete sale:', error);
+      alert('Error completing sale');
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const addItemToSale = (productId: number) => {
+  const addItemToSale = (productId) => {
     const product = products.find(p => p.id === productId);
     if (!product) return;
+
+    const expiredQty = product.expired_quantity || 0;
+    const totalQty = product.total_quantity || 0;
+
+    if (expiredQty > 0 && totalQty <= 0) {
+      alert(`CRITICAL WARNING: The product "${product.name}" has expired! All stock in the inventory is from expired batches (Expired quantity: ${expiredQty}). It CANNOT be sold to customers.`);
+      return;
+    } else if (expiredQty > 0) {
+      alert(`ATTENTION: The product "${product.name}" has some expired stock batches in inventory (${expiredQty} units expired). Only non-expired stock (${totalQty} units) can be sold. Please select/fulfill only non-expired packs.`);
+    }
 
     const existingItem = newSaleItems.find(item => item.product_id === productId);
     if (existingItem) {
@@ -135,7 +273,7 @@ export default function Sales() {
     }
   };
 
-  const updateItemQuantity = (productId: number, quantity: number) => {
+  const updateItemQuantity = (productId, quantity) => {
     const item = newSaleItems.find(i => i.product_id === productId);
     if (!item) return;
     
@@ -145,13 +283,13 @@ export default function Sales() {
     ));
   };
 
-  const updateItemPrice = (productId: number, price: number) => {
+  const updateItemPrice = (productId, price) => {
     setNewSaleItems(newSaleItems.map(i => 
       i.product_id === productId ? { ...i, unit_price: Math.max(0, price) } : i
     ));
   };
 
-  const removeItemFromSale = (productId: number) => {
+  const removeItemFromSale = (productId) => {
     setNewSaleItems(newSaleItems.filter(item => item.product_id !== productId));
   };
 
@@ -203,11 +341,11 @@ export default function Sales() {
     completedSales: sales.filter(s => s.status === 'completed').length
   };
 
-  const printInvoice = (sale: any) => {
+  const printInvoice = (sale) => {
     const printWindow = window.open('', '_blank');
     if (!printWindow) return;
 
-    const itemsHtml = sale.items?.map((item: any) => `
+    const itemsHtml = sale.items?.map((item) => `
       <tr>
         <td>${item.product_name}</td>
         <td>${item.quantity}</td>
@@ -272,7 +410,7 @@ export default function Sales() {
     
     const headers = ['Sale ID', 'Customer', 'Amount', 'Date', 'Status', 'Items'];
     const rows = filteredSales.map(sale => {
-      const items = sale.items?.map((i: any) => `${i.product_name} (x${i.quantity})`).join('; ');
+      const items = sale.items?.map((i) => `${i.product_name} (x${i.quantity})`).join('; ');
       return [
         `#SAL-${sale.id}`,
         sale.customer_name || 'Walk-in Customer',
@@ -463,10 +601,10 @@ export default function Sales() {
         </div>
       )}
 
-      <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
+      <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm max-h-[650px] overflow-y-auto relative">
         <table className="w-full text-left border-collapse">
-          <thead>
-            <tr className="bg-slate-50 border-b border-slate-200">
+          <thead className="sticky top-0 bg-slate-50 z-10 shadow-[0_1px_0_0_rgba(226,232,240,1)]">
+            <tr className="bg-slate-50">
               <th className="w-10 px-6 py-4"></th>
               <th className="px-6 py-4 text-sm font-semibold text-slate-600">Sale ID</th>
               <th className="px-6 py-4 text-sm font-semibold text-slate-600">Customer</th>
@@ -511,11 +649,24 @@ export default function Sales() {
                       </span>
                     </td>
                     <td className="px-6 py-4 text-right">
-                      <div className="flex items-center justify-end gap-2">
+                      <div className="flex items-center justify-end gap-2 text-sm">
                         {sale.status === 'pending' && (
                           <button 
-                            onClick={() => handleUpdateStatusClick(sale.id, 'completed')}
-                            className="px-3 py-1.5 bg-indigo-600 text-white text-xs font-bold rounded-lg hover:bg-indigo-700"
+                            onClick={() => {
+                              if (user?.role !== 'admin') {
+                                alert("Only Administrators can modify or complete existing sales logs.");
+                                return;
+                              }
+                              handleUpdateStatusClick(sale.id, 'completed');
+                            }}
+                            className={cn(
+                              "px-3 py-1.5 text-xs font-bold rounded-lg transition-all",
+                              user?.role === 'admin'
+                                ? "bg-indigo-600 text-white hover:bg-indigo-700"
+                                : "bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200"
+                            )}
+                            disabled={user?.role !== 'admin'}
+                            title={user?.role === 'admin' ? "Complete Sale" : "Only Admins can complete sales logs"}
                           >
                             Complete
                           </button>
@@ -527,9 +678,33 @@ export default function Sales() {
                         >
                           <Printer size={18} />
                         </button>
-                        <button className="p-2 hover:bg-slate-100 rounded-lg text-slate-400">
-                          <MoreVertical size={18} />
-                        </button>
+                        {user?.role === 'admin' && (
+                          <button 
+                            onClick={async () => {
+                              if (confirm(`Are you absolutely sure you want to permanently delete the sale record #SAL-${sale.id}? This action is IRREVERSIBLE.`)) {
+                                try {
+                                  const res = await apiFetch(`/api/sales/${sale.id}`, {
+                                    method: 'DELETE'
+                                  });
+                                  if (res.ok) {
+                                    alert('Sale record deleted successfully!');
+                                    fetchSales();
+                                  } else {
+                                    const err = await res.json();
+                                    alert(err.error || 'Failed to delete sale log.');
+                                  }
+                                } catch (err) {
+                                  console.error('Delete sale error:', err);
+                                  alert('Network error deleting sale log.');
+                                }
+                              }
+                            }}
+                            className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-all" 
+                            title="Delete Sale (Admin Only)"
+                          >
+                            <Trash2 size={18} />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -548,7 +723,7 @@ export default function Sales() {
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-50">
-                              {sale.items?.map((item: any) => (
+                              {sale.items?.map((item) => (
                                 <tr key={item.id}>
                                   <td className="py-2 text-slate-700 font-medium">{item.product_name}</td>
                                   <td className="py-2 text-center text-slate-600">{item.quantity}</td>
@@ -571,7 +746,7 @@ export default function Sales() {
 
       {/* Pagination */}
       {totalPages > 1 && (
-        <div className="flex items-center justify-between px-6 py-4 bg-white border border-t-0 border-slate-200 rounded-b-2xl shadow-sm">
+        <div className="flex items-center justify-between px-6 py-4 bg-white border border-t-0 border-slate-200 rounded-b-2xl shadow-sm animate-in fade-in duration-200">
           <p className="text-sm text-slate-500">
             Showing <span className="font-medium">{(currentPage - 1) * itemsPerPage + 1}</span> to <span className="font-medium">{Math.min(currentPage * itemsPerPage, filteredSales.length)}</span> of <span className="font-medium">{filteredSales.length}</span> results
           </p>
@@ -608,7 +783,7 @@ export default function Sales() {
         </div>
       )}
 
-      {/* New Sale Modal */}
+      {/* Record New Sale Modal */}
       {isNewSaleModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
@@ -633,7 +808,7 @@ export default function Sales() {
                   placeholder="e.g. John Doe (Optional)"
                   value={customerName}
                   onChange={(e) => setCustomerName(e.target.value)}
-                  className="w-full px-4 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all"
+                  className="w-full px-4 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all font-medium text-slate-600"
                 />
               </div>
 
@@ -654,9 +829,14 @@ export default function Sales() {
                       className="text-xs font-bold text-indigo-600 bg-indigo-50 px-3 py-1.5 rounded-lg border-none focus:ring-0 cursor-pointer hover:bg-indigo-100 transition-colors"
                     >
                       <option value="">+ Add Product</option>
-                      {products.filter(p => p.total_quantity > 0).map(p => (
-                        <option key={p.id} value={p.id}>{p.name} ({p.total_quantity} in stock)</option>
-                      ))}
+                      {products.filter(p => p.total_quantity > 0 || (p.expired_quantity && p.expired_quantity > 0)).map(p => {
+                        const isExpired = (p.total_quantity || 0) <= 0 && (p.expired_quantity || 0) > 0;
+                        return (
+                          <option key={p.id} value={p.id} disabled={p.total_quantity <= 0}>
+                            {p.name} {isExpired ? '(EXPIRED)' : `(${p.total_quantity} in stock)`}
+                          </option>
+                        );
+                      })}
                     </select>
                   </div>
                 </div>
@@ -740,7 +920,7 @@ export default function Sales() {
               <button
                 onClick={handleNewSaleSubmit}
                 disabled={isSubmitting || newSaleItems.length === 0}
-                className="flex-1 px-4 py-2.5 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 transition-colors font-semibold shadow-sm flex items-center justify-center gap-2 disabled:opacity-50"
+                className="flex-1 px-4 py-2.5 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 transition-colors font-semibold shadow-sm flex items-center justify-center gap-2 "
               >
                 {isSubmitting && <Loader2 size={18} className="animate-spin" />}
                 Complete Sale
@@ -752,8 +932,8 @@ export default function Sales() {
 
       {/* Confirmation Modal */}
       {confirmModal.isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-sm overflow-hidden animate-in fade-in zoom-in duration-200">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm font-sans">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden animate-in fade-in zoom-in duration-200">
             <div className="p-6 text-center">
               <div className="w-12 h-12 bg-orange-50 text-orange-600 rounded-full flex items-center justify-center mx-auto mb-4">
                 <AlertCircle size={24} />
@@ -765,14 +945,14 @@ export default function Sales() {
               <div className="flex gap-3">
                 <button
                   onClick={() => setConfirmModal({ ...confirmModal, isOpen: false })}
-                  className="flex-1 px-4 py-2.5 bg-slate-100 text-slate-600 rounded-xl hover:bg-slate-200 transition-colors font-semibold"
+                  className="flex-1 px-4 py-2.5 bg-slate-100 text-slate-600 rounded-xl hover:bg-slate-200 transition-colors font-semibold text-sm"
                 >
                   Cancel
                 </button>
                 <button
                   onClick={confirmUpdateStatus}
                   disabled={isSubmitting}
-                  className="flex-1 px-4 py-2.5 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 transition-colors font-semibold shadow-sm flex items-center justify-center gap-2 disabled:opacity-50"
+                  className="flex-1 px-4 py-2.5 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 transition-colors font-semibold shadow-sm flex items-center justify-center gap-2 text-sm"
                 >
                   {isSubmitting && <Loader2 size={18} className="animate-spin" />}
                   Confirm
@@ -787,12 +967,12 @@ export default function Sales() {
       {isSubmitConfirmOpen && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-in fade-in zoom-in duration-200">
-            <div className="p-6 text-center">
+            <div className="p-6 text-center animate-in zoom-in duration-150">
               <div className="w-12 h-12 bg-indigo-50 text-indigo-600 rounded-full flex items-center justify-center mx-auto mb-4">
                 <ShoppingCart size={24} />
               </div>
               <h3 className="text-lg font-bold text-slate-900 mb-2">Confirm Sale Placement</h3>
-              <p className="text-slate-500 text-sm mb-6">
+              <p className="text-slate-500 text-sm mb-6 leading-relaxed">
                 You are about to record a sale for <span className="font-bold text-slate-700">{customerName || 'Walk-in Customer'}</span> totaling <span className="font-bold text-indigo-600">₦{newSaleItems.reduce((sum, i) => sum + (i.quantity * i.unit_price), 0).toLocaleString()}</span>. 
                 <br /><br />
                 This will deduct stock from the inventory. Do you want to proceed?
@@ -800,17 +980,205 @@ export default function Sales() {
               <div className="flex gap-3">
                 <button
                   onClick={() => setIsSubmitConfirmOpen(false)}
-                  className="flex-1 px-4 py-2.5 bg-slate-100 text-slate-600 rounded-xl hover:bg-slate-200 transition-colors font-semibold"
+                  className="flex-1 px-4 py-2.5 bg-slate-100 text-slate-600 rounded-xl hover:bg-slate-200 transition-colors font-semibold text-sm"
                 >
                   Cancel
                 </button>
                 <button
-                  onClick={confirmNewSaleSubmit}
+                  onClick={submitVerifiedSale}
                   disabled={isSubmitting}
-                  className="flex-1 px-4 py-2.5 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 transition-colors font-semibold shadow-sm flex items-center justify-center gap-2 disabled:opacity-50"
+                  className="flex-1 px-4 py-2.5 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 transition-colors font-semibold shadow-sm flex items-center justify-center gap-2 text-sm"
                 >
                   {isSubmitting && <Loader2 size={18} className="animate-spin" />}
                   Confirm Sale
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Barcode Verification Modal */}
+      {isVerifyModalOpen && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm font-sans">
+          {isVerificationScannerOpen && (
+            <BarcodeScanner 
+              onScan={handleVerifyScan} 
+              onClose={() => setIsVerificationScannerOpen(false)} 
+            />
+          )}
+          
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-xl overflow-hidden animate-in fade-in zoom-in duration-200 flex flex-col max-h-[90vh]">
+            <div className="p-6 border-b border-slate-100 flex items-center justify-between bg-indigo-600 text-white shadow-md w-full">
+              <div className="flex items-center gap-3">
+                <Scan size={24} className="animate-pulse animate-duration-1000" />
+                <div>
+                  <h3 className="text-lg font-bold">Fulfillment Barcode Verification</h3>
+                  <p className="text-white/80 text-[11px] font-medium">Scan each product's barcode to confirm and complete this order.</p>
+                </div>
+              </div>
+              <button 
+                onClick={() => setIsVerifyModalOpen(false)} 
+                className="p-2 hover:bg-white/20 rounded-lg text-white transition-colors"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-6 flex-1 overflow-y-auto">
+              {/* Scan inputs */}
+              <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200/60 space-y-3 shadow-xs">
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-700">
+                  <span className="w-2.5 h-2.5 bg-indigo-500 rounded-full animate-ping"></span>
+                  Scan Active Barcode
+                </div>
+                
+                <form onSubmit={handleManualVerifySubmit} className="flex gap-2">
+                  <div className="relative flex-1">
+                    <Scan className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
+                    <input
+                      type="text"
+                      placeholder="Laser Scan gun or type barcode..."
+                      value={manualBarcode}
+                      onChange={(e) => setManualBarcode(e.target.value)}
+                      className="w-full pl-10 pr-4 py-2 bg-white border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none transition-all text-sm font-medium text-slate-900"
+                      autoFocus
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-slate-800 transition-colors cursor-pointer"
+                  >
+                    Verify
+                  </button>
+                </form>
+
+                <div className="flex items-center justify-between gap-4 pt-1">
+                  <span className="text-xs text-slate-400 font-medium">Have a hardware scanning gun? Click input & pull trigger.</span>
+                  <button 
+                    type="button"
+                    onClick={() => setIsVerificationScannerOpen(true)}
+                    className="flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-700 bg-indigo-50 hover:bg-indigo-100 px-3 py-1.5 rounded-xl transition-colors shrink-0"
+                  >
+                    <Camera size={14} />
+                    Use Device Camera
+                  </button>
+                </div>
+              </div>
+
+              {verificationError && (
+                <div className="p-3.5 bg-rose-50 border border-rose-100 text-rose-600 text-xs font-bold rounded-xl flex items-center gap-2.5 animate-bounce">
+                  <AlertTriangle size={16} />
+                  <span>{verificationError}</span>
+                </div>
+              )}
+
+              {/* Items List */}
+              <div className="space-y-3">
+                <h4 className="text-xs font-bold text-slate-400 uppercase tracking-widest flex items-center justify-between">
+                  <span>Order Items Progress</span>
+                  <span className="bg-indigo-50 text-indigo-700 font-extrabold px-2 py-0.5 rounded text-[10px] tracking-normal uppercase">
+                    {verifyItems.filter(i => i.confirmed === i.quantity).length} / {verifyItems.length} Products Verified
+                  </span>
+                </h4>
+
+                <div className="space-y-2.5">
+                  {verifyItems.map((item, index) => {
+                    const isFullyConfirmed = item.confirmed === item.quantity;
+                    const isPartiallyConfirmed = item.confirmed > 0 && item.confirmed < item.quantity;
+                    const percent = Math.min(100, Math.round((item.confirmed / item.quantity) * 100));
+                    
+                    return (
+                      <div 
+                        key={index} 
+                        className={cn(
+                          "p-4 rounded-2xl border transition-all flex items-center justify-between gap-4",
+                          isFullyConfirmed 
+                            ? "bg-emerald-50/50 border-emerald-100/80 shadow-xs" 
+                            : isPartiallyConfirmed 
+                              ? "bg-amber-50/50 border-amber-100/80" 
+                              : "bg-slate-50 border-slate-100"
+                        )}
+                      >
+                        <div className="space-y-1 flex-1 min-w-0">
+                          <div className="flex items-center gap-2">
+                            <h5 className={cn("text-sm font-bold truncate", isFullyConfirmed ? "text-emerald-900" : "text-slate-800")}>
+                              {item.product_name}
+                            </h5>
+                            <span className="font-mono text-[9px] bg-slate-200/60 dark:bg-slate-800/60 text-slate-500 px-1.5 py-0.5 rounded font-semibold shrink-0">
+                              SKU: {item.sku}
+                            </span>
+                          </div>
+                          
+                          {/* Progress bar */}
+                          <div className="w-full bg-slate-200 dark:bg-slate-800 h-1.5 rounded-full overflow-hidden">
+                            <div 
+                              className={cn(
+                                "h-full rounded-full transition-all duration-300",
+                                isFullyConfirmed ? "bg-emerald-500 animate-pulse" : "bg-indigo-500"
+                              )}
+                              style={{ width: `${percent}%` }}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-3 shrink-0">
+                          <div className="text-right">
+                            <p className="text-xs font-bold text-slate-400">STATUS</p>
+                            <p className={cn("text-sm font-extrabold", isFullyConfirmed ? "text-emerald-600" : "text-indigo-600")}>
+                              {item.confirmed} / {item.quantity} scanned
+                            </p>
+                          </div>
+                          <div className={cn(
+                            "w-8 h-8 rounded-full flex items-center justify-center",
+                            isFullyConfirmed 
+                              ? "bg-emerald-100 text-emerald-600 animate-in zoom-in" 
+                              : "bg-slate-200/80 text-slate-400"
+                          )}>
+                            {isFullyConfirmed ? <CheckCircle size={16} /> : <Scan size={14} className="animate-spin" />}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="p-6 border-t border-slate-100 bg-slate-50 flex flex-col gap-3">
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsVerifyModalOpen(false)}
+                  className="flex-1 px-4 py-2.5 bg-white border border-slate-200 text-slate-600 rounded-xl hover:bg-slate-100 transition-colors font-semibold text-sm cursor-pointer shadow-xs"
+                >
+                  Back to Order
+                </button>
+                <button
+                  onClick={submitVerifiedSale}
+                  disabled={isSubmitting || !verifyItems.every(item => item.confirmed === item.quantity)}
+                  className={cn(
+                    "flex-1 px-4 py-2.5 text-white rounded-xl transition-colors font-semibold text-sm flex items-center justify-center gap-2 shadow-sm cursor-pointer",
+                    verifyItems.every(item => item.confirmed === item.quantity)
+                      ? "bg-emerald-600 hover:bg-emerald-700 animate-pulse"
+                      : "bg-slate-300 text-slate-500 cursor-not-allowed"
+                  )}
+                >
+                  {isSubmitting && <Loader2 size={18} className="animate-spin" />}
+                  Fulfill & Complete Order
+                </button>
+              </div>
+
+              {/* Developer / Administrative bypass */}
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVerifyItems(prev => prev.map(item => ({ ...item, confirmed: item.quantity })));
+                  }}
+                  className="text-[10px] text-slate-400 hover:text-indigo-600 font-semibold underline transition-colors"
+                >
+                  Admin Bypass: Verify All Items
                 </button>
               </div>
             </div>
